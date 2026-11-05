@@ -16,7 +16,6 @@ import { TradeService } from '../../../core/services/trade.service';
 import { TradeNavigationService } from '../../../core/services/trade-navigation.service';
 import { TagPickerComponent } from './tag-picker/tag-picker.component';
 import { StrategyPickerComponent } from './strategy-picker/strategy-picker.component';
-import { TradeChartComponent } from './trade-chart/trade-chart.component';
 
 @Component({
   selector: 'app-trade-detail',
@@ -24,7 +23,7 @@ import { TradeChartComponent } from './trade-chart/trade-chart.component';
   imports: [
     CommonModule, FormsModule, RouterLink,
     ButtonModule, TagModule, EditorModule, InputTextModule, InputNumberModule,
-    ToastModule, ConfirmDialogModule, TagPickerComponent, StrategyPickerComponent, TradeChartComponent
+    ToastModule, ConfirmDialogModule, TagPickerComponent, StrategyPickerComponent
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './trade-detail.component.html',
@@ -43,9 +42,6 @@ export class TradeDetailComponent implements OnInit, OnDestroy {
   trade = signal<Trade | null>(null);
   loading = signal(false);
   saving = signal(false);
-
-  // Notes can carry pasted screenshots — when they do, the price chart takes a back seat.
-  hasScreenshots = computed(() => /<img\b/i.test(this.trade()?.notes ?? ''));
 
   prevId = computed(() => {
     const t = this.trade();

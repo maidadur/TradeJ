@@ -91,10 +91,6 @@
       <i class="pi pi-spin pi-spinner" style="font-size:2rem;color:#6366f1"></i>
     </div>
   } @else if (trade()) {
-    @if (!hasScreenshots()) {
-      <app-trade-chart [trade]="trade()!" />
-    }
-
     <div class="detail-layout">
       <!-- Left: Trade Info -->
       <div class="info-panel">
