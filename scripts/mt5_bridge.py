@@ -87,6 +87,10 @@ def _ensure_session(login: int, password: str, server: str) -> None:
         _initialized = False
 
     if not _initialized:
+        # mt5.initialize() would launch a closed terminal. The bridge must only work while the user
+        # is running MT5 themselves — if it is closed, do nothing.
+        if not _terminal_running():
+            raise ConnectionError("MT5 terminal is not running. Start MetaTrader 5 first.")
         if not mt5.initialize():
             raise RuntimeError(f"mt5.initialize() failed: {mt5.last_error()}")
         _initialized = True
@@ -261,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, data)
         except PermissionError as e:
             self.send_json(401, {"error": str(e)})
+        except ConnectionError as e:
+            self.send_json(503, {"error": str(e)})
         except ValueError as e:
             self.send_json(400, {"error": str(e)})
         except Exception as e:

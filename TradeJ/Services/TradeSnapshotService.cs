@@ -42,7 +42,7 @@ public class TradeSnapshotService(AppDbContext db, MT5BarsService barsService, I
 
             // Bridge down / MT5 closed: the rest would fail the same way — try again next sync.
             logger.LogDebug("Chart snapshot skipped for trade {Id}: {Error}", trade.Id, error);
-            if (error.StartsWith("Cannot connect") || error.Contains("timed out")) break;
+            if (error.StartsWith("Cannot connect") || error.Contains("timed out") || error.Contains("not running")) break;
         }
 
         if (captured > 0)

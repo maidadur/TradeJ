@@ -99,6 +99,13 @@ public sealed class MT5AutoSyncService(
                     dateFrom,
                     dateTo);
 
+                // MT5 is closed — the bridge does nothing then, and neither do we.
+                if (result.ErrorMessages.Any(m => m.Contains("terminal is not running")))
+                {
+                    logger.LogDebug("Auto-sync [{Name}]: MT5 terminal is not running, skipped.", account.Name);
+                    continue;
+                }
+
                 logger.LogInformation(
                     "Auto-sync [{Name}]: imported {Imported}, skipped {Skipped}, errors {Errors}.",
                     account.Name, result.Imported, result.Skipped, result.Errors);
