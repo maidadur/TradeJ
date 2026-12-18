@@ -1,0 +1,216 @@
+# ── PersistentVolumeClaim  ───────────────────────────────────────────────────
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tradej-data
+spec:
+  accessModes:
+    - ReadWriteOnce          # one node at a time – fine for a single mini PC
+  resources:
+    requests:
+      storage: 50Gi           # adjust to taste
+
+---
+# ── ConfigMap  ───────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tradej-backend-config
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  ASPNETCORE_URLS: http://+:8080
+  ConnectionStrings__Default: Data Source=/data/tradej.db
+  # IP of the Windows PC running mt5_bridge.py
+  MT5Bridge__Url: "http://192.168.50.22:8765"
+
+---
+# ── Secret  ──────────────────────────────────────────────────────────────────
+# kubectl create secret generic tradej-ctrader \
+#   --from-literal=clientId=YOUR_ID \
+#   --from-literal=clientSecret=YOUR_SECRET
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tradej-ctrader
+type: Opaque
+stringData:
+  clientId: ""
+  clientSecret: ""
+  redirectUri: "https://trade.dwork.me/ctrader-callback"
+  appPassword: "change-me"
+  jwtKey: "change-me-to-a-random-32plus-char-secret"
+
+---
+# ── Backend Deployment  ──────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tradej-backend
+spec:
+  replicas: 1                    # SQLite is single-writer; keep at 1
+  selector:
+    matchLabels:
+      app: tradej-backend
+  template:
+    metadata:
+      labels:
+        app: tradej-backend
+    spec:
+      containers:
+        - name: backend
+          image: maidadur/tradej-backend:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: tradej-backend-config
+          env:
+            - name: CTrader__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: tradej-ctrader
+                  key: clientId
+            - name: CTrader__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: tradej-ctrader
+                  key: clientSecret
+            - name: CTrader__RedirectUri
+              valueFrom:
+                secretKeyRef:
+                  name: tradej-ctrader
+                  key: redirectUri
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: tradej-ctrader
+                  key: appPassword
+            - name: Jwt__Key
+              valueFrom:
+                secretKeyRef:
+                  name: tradej-ctrader
+                  key: jwtKey
+          volumeMounts:
+            - name: data
+              mountPath: /data     # SQLite lives here
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: tradej-data
+
+---
+# ── Backend Service  ─────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: tradej-backend
+spec:
+  selector:
+    app: tradej-backend
+  ports:
+    - port: 8080
+      targetPort: 8080
+
+---
+# ── Frontend Deployment  ─────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tradej-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tradej-frontend
+  template:
+    metadata:
+      labels:
+        app: tradej-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: maidadur/tradej-frontend:latest
+          imagePullPolicy: Always 
+          ports:
+            - containerPort: 80
+
+---
+# ── Frontend Service  ────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: tradej-frontend
+spec:
+  selector:
+    app: tradej-frontend
+  ports:
+    - port: 80
+      targetPort: 80
+
+---
+# ── Ingress  ─────────────────────────────────────────────────────────────────
+# Prerequisites:
+#   1. ingress-nginx:  helm upgrade --install ingress-nginx ingress-nginx \
+#                        --repo https://kubernetes.github.io/ingress-nginx \
+#                        --namespace ingress-nginx --create-namespace
+#   2. cert-manager:   helm upgrade --install cert-manager cert-manager \
+#                        --repo https://charts.jetstack.io \
+#                        --namespace cert-manager --create-namespace \
+#                        --set crds.enabled=true
+#   3. ClusterIssuer below (applies automatically with this file)
+#   4. DNS A-records pointing trade.dwork.me and trade-api.dwork.me → mini-PC IP
+#      and port 80/443 forwarded from your router to the mini PC
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: maidadur@gmail.com        # ← change to your email for expiry alerts
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tradej-ingress
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - trade.dwork.me
+      secretName: tradej-frontend-tls
+    - hosts:
+        - trade-api.dwork.me
+      secretName: tradej-backend-tls
+  rules:
+    - host: trade.dwork.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tradej-frontend
+                port:
+                  number: 80
+    - host: trade-api.dwork.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tradej-backend
+                port:
+                  number: 8080
