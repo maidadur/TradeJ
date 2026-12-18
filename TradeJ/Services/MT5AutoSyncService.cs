@@ -61,6 +61,7 @@ public sealed class MT5AutoSyncService(
         await using var scope = scopeFactory.CreateAsyncScope();
         var db      = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var bridge  = scope.ServiceProvider.GetRequiredService<MT5BridgeImportService>();
+        var snapshots = scope.ServiceProvider.GetRequiredService<TradeSnapshotService>();
 
         var query = db.Accounts
             .Where(a => a.IsActive
@@ -106,6 +107,8 @@ public sealed class MT5AutoSyncService(
                     logger.LogWarning(
                         "Auto-sync [{Name}] errors: {Msgs}",
                         account.Name, string.Join("; ", result.ErrorMessages));
+
+                await snapshots.CaptureMissingAsync(account, ct);
             }
             catch (Exception ex)
             {

@@ -141,8 +141,8 @@ public class MT5BridgeImportService(AppDbContext db, IHttpClientFactory httpClie
                     existing.Swap       = swap;
                     existing.NetPnL     = netPnL;
                     existing.Status     = status;
-                    existing.StopLoss   = stopLoss;
-                    existing.TakeProfit = takeProfit;
+                    existing.StopLoss   = stopLoss ?? existing.StopLoss;
+                    existing.TakeProfit = takeProfit ?? existing.TakeProfit;
                     skipped++;
                 }
                 else

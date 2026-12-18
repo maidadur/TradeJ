@@ -385,6 +385,27 @@ namespace TradeJ.Data.Migrations
                     b.ToTable("Trades");
                 });
 
+            modelBuilder.Entity("TradeJ.Models.TradeChartSnapshot", b =>
+                {
+                    b.Property<int>("TradeId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BarsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Timeframe")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TradeId");
+
+                    b.ToTable("TradeChartSnapshots");
+                });
+
             modelBuilder.Entity("TradeJ.Models.TradeStrategy", b =>
                 {
                     b.Property<int>("TradeId")
@@ -481,6 +502,17 @@ namespace TradeJ.Data.Migrations
                     b.Navigation("Account");
 
                     b.Navigation("MergedInto");
+                });
+
+            modelBuilder.Entity("TradeJ.Models.TradeChartSnapshot", b =>
+                {
+                    b.HasOne("TradeJ.Models.Trade", "Trade")
+                        .WithOne()
+                        .HasForeignKey("TradeJ.Models.TradeChartSnapshot", "TradeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Trade");
                 });
 
             modelBuilder.Entity("TradeJ.Models.TradeStrategy", b =>

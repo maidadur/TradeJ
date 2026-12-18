@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# MT5 bridge live SL/TP cache
+scripts/mt5_sltp_cache.json*

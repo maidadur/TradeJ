@@ -31,6 +31,7 @@ public class SyncController(
     public async Task<ActionResult<SyncSelectedResultDto>> SyncSelected(
         [FromBody] int[] accountIds,
         [FromServices] MT5BridgeImportService bridgeService,
+        [FromServices] TradeSnapshotService snapshots,
         [FromServices] CTraderApiService ctraderService,
         CancellationToken ct)
     {
@@ -70,6 +71,8 @@ public class SyncController(
 
                     logger.LogInformation("Sync [{Name}] MT5: imported {I}, skipped {S}, errors {E}.",
                         account.Name, r.Imported, r.Skipped, r.Errors);
+
+                    await snapshots.CaptureMissingAsync(account, ct);
                 }
                 catch (Exception ex)
                 {

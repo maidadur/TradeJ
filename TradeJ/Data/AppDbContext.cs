@@ -9,6 +9,7 @@ public class AppDbContext : DbContext
 
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Trade> Trades => Set<Trade>();
+    public DbSet<TradeChartSnapshot> TradeChartSnapshots => Set<TradeChartSnapshot>();
     public DbSet<TagCategory> TagCategories => Set<TagCategory>();
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<TradeTag> TradeTags => Set<TradeTag>();
@@ -49,6 +50,15 @@ public class AppDbContext : DbContext
         });
 
 
+
+        modelBuilder.Entity<TradeChartSnapshot>(entity =>
+        {
+            entity.HasKey(s => s.TradeId);
+            entity.HasOne(s => s.Trade)
+                .WithOne()
+                .HasForeignKey<TradeChartSnapshot>(s => s.TradeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
 
         modelBuilder.Entity<Tag>(entity =>
         {

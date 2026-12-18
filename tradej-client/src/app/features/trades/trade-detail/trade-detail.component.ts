@@ -16,6 +16,7 @@ import { TradeService } from '../../../core/services/trade.service';
 import { TradeNavigationService } from '../../../core/services/trade-navigation.service';
 import { TagPickerComponent } from './tag-picker/tag-picker.component';
 import { StrategyPickerComponent } from './strategy-picker/strategy-picker.component';
+import { TradeChartComponent } from './trade-chart/trade-chart.component';
 
 @Component({
   selector: 'app-trade-detail',
@@ -23,7 +24,7 @@ import { StrategyPickerComponent } from './strategy-picker/strategy-picker.compo
   imports: [
     CommonModule, FormsModule, RouterLink,
     ButtonModule, TagModule, EditorModule, InputTextModule, InputNumberModule,
-    ToastModule, ConfirmDialogModule, TagPickerComponent, StrategyPickerComponent
+    ToastModule, ConfirmDialogModule, TagPickerComponent, StrategyPickerComponent, TradeChartComponent
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './trade-detail.component.html',

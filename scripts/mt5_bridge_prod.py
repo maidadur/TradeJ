@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
 import json
+import os
 import sys
 import threading
 import time
@@ -34,6 +35,8 @@ except ImportError:
     print("Install it with:  pip install MetaTrader5")
     sys.exit(1)
 
+from sltp_tracker import SlTpTracker
+
 HOST = "0.0.0.0"
 PORT = 8765
 
@@ -41,6 +44,24 @@ PORT = 8765
 _mt5_lock = threading.Lock()
 
 _initialized = False
+
+
+def _try_init() -> bool:
+    """Make sure MT5 is initialized (caller must hold _mt5_lock). Returns False if the terminal is unavailable."""
+    global _initialized
+    if _initialized and mt5.terminal_info() is None:
+        mt5.shutdown()
+        _initialized = False
+    if not _initialized:
+        if not mt5.initialize():
+            return False
+        _initialized = True
+    return True
+
+
+# Remembers SL/TP of live positions — MT5 history loses them when they're set after entry.
+_sltp = SlTpTracker(mt5, _mt5_lock, _try_init,
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5_sltp_cache.json"))
 
 
 def _ensure_session(login: int, password: str, server: str) -> None:
@@ -124,6 +145,12 @@ def fetch_deals(login: int, password: str, server: str,
         result = []
         for d in deals:
             sl, tp = sl_tp_by_order.get(d.order, (0.0, 0.0))
+            if not sl or not tp:
+                # Levels set after entry never reach the order history — use what the tracker saw live.
+                seen = _sltp.get(login, d.position_id)
+                if seen:
+                    sl = sl or seen["sl0"]
+                    tp = tp or seen["tp0"]
             result.append({
                 "id":         str(d.ticket),
                 "positionId": str(d.position_id),
@@ -257,6 +284,7 @@ if __name__ == "__main__":
     server = HTTPServer((HOST, PORT), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
+    _sltp.start()
 
     if pystray is None:
         # No tray support — just block until Ctrl+C
@@ -265,12 +293,14 @@ if __name__ == "__main__":
         except KeyboardInterrupt:
             server.shutdown()
         finally:
+            _sltp.stop()
             if _initialized:
                 mt5.shutdown()
     else:
         def on_stop(icon, item):
             icon.stop()
             server.shutdown()
+            _sltp.stop()
             if _initialized:
                 mt5.shutdown()
 

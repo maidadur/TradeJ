@@ -60,11 +60,14 @@ export class TradeChartComponent implements OnInit, OnDestroy {
   loading = signal(false);
   error = signal<string | null>(null);
   hasBars = signal(true);
+  // 'saved' = candles stored in the journal; 'live' = fetched from MT5 right now (e.g. after switching timeframe).
+  source = signal<'saved' | 'live'>('live');
+  refreshing = signal(false);
 
   ngOnInit(): void {
     this.timeframe.set(defaultTimeframe(this.durationMs()));
     this.initChart();
-    this.loadBars();
+    this.loadSnapshot();
 
     this.resizeObserver = new ResizeObserver(() => {
       const el = this.containerRef.nativeElement;
@@ -82,6 +85,39 @@ export class TradeChartComponent implements OnInit, OnDestroy {
   onTimeframeChange(tf: Timeframe): void {
     this.timeframe.set(tf);
     this.loadBars();
+  }
+
+  refreshSnapshot(): void {
+    this.refreshing.set(true);
+    this.barsService.refreshTradeSnapshot(this.trade.id).subscribe({
+      next: snap => {
+        this.refreshing.set(false);
+        this.error.set(null);
+        this.timeframe.set(snap.timeframe);
+        this.source.set('saved');
+        this.applyBars(snap.bars);
+      },
+      error: err => {
+        this.refreshing.set(false);
+        this.error.set(err.error?.message ?? 'Could not refresh chart data.');
+      }
+    });
+  }
+
+  // Prefer the candles saved with the trade — works without MT5/bridge and survives broker history
+  // limits. Falls back to a live MT5 fetch when no snapshot can be produced.
+  private loadSnapshot(): void {
+    this.loading.set(true);
+    this.error.set(null);
+    this.barsService.getTradeSnapshot(this.trade.id).subscribe({
+      next: snap => {
+        this.loading.set(false);
+        this.timeframe.set(snap.timeframe);
+        this.source.set('saved');
+        this.applyBars(snap.bars);
+      },
+      error: () => this.loadBars()
+    });
   }
 
   // Backend timestamps are UTC instants but arrive without a zone suffix (EF Core/SQLite drops
@@ -146,27 +182,32 @@ export class TradeChartComponent implements OnInit, OnDestroy {
     this.barsService.getBars(this.trade.accountId, this.trade.symbol, this.timeframe(), from, to).subscribe({
       next: bars => {
         this.loading.set(false);
-        this.hasBars.set(bars.length > 0);
-        if (!this.series) return;
-
-        this.series.setData(bars.map(b => ({
-          time: b.time as UTCTimestamp,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close
-        })));
-
-        this.drawPriceLines();
-        this.setZoneRange(bars);
-        this.chart?.timeScale().fitContent();
-        this.updateZones();
+        this.source.set('live');
+        this.applyBars(bars);
       },
       error: err => {
         this.loading.set(false);
         this.error.set(err.error?.message ?? 'Could not load chart data.');
       }
     });
+  }
+
+  private applyBars(bars: Bar[]): void {
+    this.hasBars.set(bars.length > 0);
+    if (!this.series) return;
+
+    this.series.setData(bars.map(b => ({
+      time: b.time as UTCTimestamp,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close
+    })));
+
+    this.drawPriceLines();
+    this.setZoneRange(bars);
+    this.chart?.timeScale().fitContent();
+    this.updateZones();
   }
 
   private drawPriceLines(): void {
