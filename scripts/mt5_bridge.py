@@ -17,6 +17,7 @@ from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
 import json
 import os
+import subprocess
 import sys
 import threading
 
@@ -38,13 +39,29 @@ _mt5_lock = threading.Lock()
 _initialized = False
 
 
+def _terminal_running() -> bool:
+    """True if an MT5 terminal process exists. Checked without touching MT5, so it never launches it."""
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                             timeout=10, creationflags=0x08000000).stdout.lower()  # CREATE_NO_WINDOW
+    except Exception:
+        return False
+    return "terminal64.exe" in out or "terminal.exe" in out
+
+
 def _try_init() -> bool:
-    """Make sure MT5 is initialized (caller must hold _mt5_lock). Returns False if the terminal is unavailable."""
+    """For the background SL/TP tracker only (caller must hold _mt5_lock).
+
+    Attaches to MT5 only when the terminal is already running — mt5.initialize() launches the
+    terminal if it is closed, and a background poller must never do that. Returns False if unavailable.
+    """
     global _initialized
     if _initialized and mt5.terminal_info() is None:
         mt5.shutdown()
         _initialized = False
     if not _initialized:
+        if not _terminal_running():
+            return False
         if not mt5.initialize():
             return False
         _initialized = True
