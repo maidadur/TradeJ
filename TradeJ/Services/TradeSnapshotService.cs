@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using TradeJ.Data;
@@ -14,6 +15,13 @@ public class TradeSnapshotService(AppDbContext db, MT5BarsService barsService, I
 {
     private const int MaxPerRun = 60;
     private static readonly TimeSpan MaxTradeAge = TimeSpan.FromDays(14);
+    private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromHours(6);
+
+    // One capture pass at a time: auto-sync + manual sync would otherwise race on the same trades.
+    private static readonly SemaphoreSlim RunGate = new(1, 1);
+    // Trades the bridge could not deliver bars for (unknown symbol, no history...). Without this,
+    // every sync re-sent the same doomed requests — each holds the bridge lock and sleeps 1.5 s.
+    private static readonly ConcurrentDictionary<int, DateTime> RetryNotBefore = new();
 
     /// <summary>Snapshots recently closed trades of an account that don't have one yet.</summary>
     public async Task<int> CaptureMissingAsync(Account account, CancellationToken ct = default)
@@ -21,7 +29,18 @@ public class TradeSnapshotService(AppDbContext db, MT5BarsService barsService, I
         if (string.IsNullOrWhiteSpace(account.MT5Server) || string.IsNullOrWhiteSpace(account.MT5InvestorPassword))
             return 0;
 
-        var since = DateTime.UtcNow - MaxTradeAge;
+        if (!await RunGate.WaitAsync(0, ct)) return 0;
+        try
+        {
+            return await CaptureMissingCoreAsync(account, ct);
+        }
+        finally { RunGate.Release(); }
+    }
+
+    private async Task<int> CaptureMissingCoreAsync(Account account, CancellationToken ct)
+    {
+        var now   = DateTime.UtcNow;
+        var since = now - MaxTradeAge;
         var trades = await db.Trades
             .Where(t => t.AccountId == account.Id
                      && t.Status == TradeStatus.Closed
@@ -30,19 +49,25 @@ public class TradeSnapshotService(AppDbContext db, MT5BarsService barsService, I
                      && t.MergedIntoTradeId == null
                      && !db.TradeChartSnapshots.Any(s => s.TradeId == t.Id))
             .OrderByDescending(t => t.ExitTime)
-            .Take(MaxPerRun)
+            .Take(MaxPerRun * 3)
             .ToListAsync(ct);
+
+        trades = trades
+            .Where(t => !RetryNotBefore.TryGetValue(t.Id, out var next) || next <= now)
+            .Take(MaxPerRun)
+            .ToList();
 
         var captured = 0;
         foreach (var trade in trades)
         {
             if (ct.IsCancellationRequested) break;
             var error = await CaptureAsync(trade, account);
-            if (error is null) { captured++; continue; }
+            if (error is null) { captured++; RetryNotBefore.TryRemove(trade.Id, out _); continue; }
 
             // Bridge down / MT5 closed: the rest would fail the same way — try again next sync.
             logger.LogDebug("Chart snapshot skipped for trade {Id}: {Error}", trade.Id, error);
             if (error.StartsWith("Cannot connect") || error.Contains("timed out") || error.Contains("not running")) break;
+            RetryNotBefore[trade.Id] = DateTime.UtcNow + RetryAfterFailure;
         }
 
         if (captured > 0)

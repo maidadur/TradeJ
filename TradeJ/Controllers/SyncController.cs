@@ -12,6 +12,7 @@ public class SyncController(
     MT5AutoSyncService mt5Sync,
     CTraderAutoSyncService ctraderSync,
     AppDbContext db,
+    IServiceScopeFactory scopeFactory,
     ILogger<SyncController> logger) : ControllerBase
 {
     private const int ManualLookbackDays = 365;
@@ -31,7 +32,6 @@ public class SyncController(
     public async Task<ActionResult<SyncSelectedResultDto>> SyncSelected(
         [FromBody] int[] accountIds,
         [FromServices] MT5BridgeImportService bridgeService,
-        [FromServices] TradeSnapshotService snapshots,
         [FromServices] CTraderApiService ctraderService,
         CancellationToken ct)
     {
@@ -48,6 +48,7 @@ public class SyncController(
         var dateFrom = DateTime.UtcNow.AddDays(-ManualLookbackDays);
 
         int totalImported = 0, totalSkipped = 0, totalErrors = 0;
+        var snapshotAccountIds = new List<int>();
         var messages = new List<string>();
 
         foreach (var account in accounts)
@@ -72,7 +73,7 @@ public class SyncController(
                     logger.LogInformation("Sync [{Name}] MT5: imported {I}, skipped {S}, errors {E}.",
                         account.Name, r.Imported, r.Skipped, r.Errors);
 
-                    await snapshots.CaptureMissingAsync(account, ct);
+                    snapshotAccountIds.Add(account.Id);
                 }
                 catch (Exception ex)
                 {
@@ -115,7 +116,28 @@ public class SyncController(
             }
         }
 
+        // Chart snapshots are slow (one bridge round-trip per trade) — don't make the user wait.
+        if (snapshotAccountIds.Count > 0)
+            _ = Task.Run(() => CaptureSnapshotsAsync(snapshotAccountIds), CancellationToken.None);
+
         return Ok(new SyncSelectedResultDto(totalImported, totalSkipped, totalErrors, messages));
+    }
+
+    private async Task CaptureSnapshotsAsync(List<int> accountIds)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var scopedDb  = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var snapshots = scope.ServiceProvider.GetRequiredService<TradeSnapshotService>();
+            var accounts  = await scopedDb.Accounts.Where(a => accountIds.Contains(a.Id)).ToListAsync();
+            foreach (var account in accounts)
+                await snapshots.CaptureMissingAsync(account);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Background chart snapshot capture failed.");
+        }
     }
 }
 

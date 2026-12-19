@@ -86,6 +86,7 @@ public sealed class MT5AutoSyncService(
             "Auto-sync: syncing {Count} account(s) from {From:yyyy-MM-dd} to {To:yyyy-MM-dd}.",
             accounts.Count, dateFrom, dateTo);
 
+        var synced = new List<Models.Account>();
         foreach (var account in accounts)
         {
             if (ct.IsCancellationRequested) break;
@@ -115,12 +116,20 @@ public sealed class MT5AutoSyncService(
                         "Auto-sync [{Name}] errors: {Msgs}",
                         account.Name, string.Join("; ", result.ErrorMessages));
 
-                await snapshots.CaptureMissingAsync(account, ct);
+                synced.Add(account);
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Auto-sync [{Name}]: unexpected error.", account.Name);
             }
+        }
+
+        // Chart snapshots only after every account's deals are in, so they never delay the import.
+        foreach (var account in synced)
+        {
+            if (ct.IsCancellationRequested) break;
+            try { await snapshots.CaptureMissingAsync(account, ct); }
+            catch (Exception ex) { logger.LogError(ex, "Auto-sync [{Name}]: snapshot capture failed.", account.Name); }
         }
     }
 }
