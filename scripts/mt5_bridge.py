@@ -17,6 +17,7 @@ from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -39,14 +40,36 @@ _mt5_lock = threading.Lock()
 _initialized = False
 
 
-def _terminal_running() -> bool:
-    """True if an MT5 terminal process exists. Checked without touching MT5, so it never launches it."""
+def _running_terminal_paths() -> list[str]:
+    """Full paths of running MT5 terminals. Checked without touching MT5, so it never launches it."""
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             timeout=10, creationflags=0x08000000).stdout.lower()  # CREATE_NO_WINDOW
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe' OR Name='terminal.exe'\" "
+             "| ForEach-Object { $_.ExecutablePath }"],
+            capture_output=True, text=True, timeout=15, creationflags=0x08000000).stdout  # CREATE_NO_WINDOW
     except Exception:
+        return []
+    return [p.strip() for p in out.splitlines() if p.strip()]
+
+
+def _terminal_running() -> bool:
+    return bool(_running_terminal_paths())
+
+
+def _init_running_terminal() -> bool:
+    """mt5.initialize() attached to a terminal that is already running — never a freshly launched one.
+
+    initialize() without `path` uses the default install, which launches a second terminal when several
+    MT5 installs exist and the default one is closed. So pass the exact exe of a running terminal
+    (MT5_PATH env var picks one if several run).
+    """
+    paths = _running_terminal_paths()
+    if not paths:
         return False
-    return "terminal64.exe" in out or "terminal.exe" in out
+    want = os.environ.get("MT5_PATH", "").lower()
+    path = next((p for p in paths if want and p.lower() == want), paths[0])
+    return mt5.initialize(path=path)
 
 
 def _try_init() -> bool:
@@ -60,9 +83,7 @@ def _try_init() -> bool:
         mt5.shutdown()
         _initialized = False
     if not _initialized:
-        if not _terminal_running():
-            return False
-        if not mt5.initialize():
+        if not _init_running_terminal():
             return False
         _initialized = True
     return True
@@ -91,7 +112,7 @@ def _ensure_session(login: int, password: str, server: str) -> None:
         # is running MT5 themselves — if it is closed, do nothing.
         if not _terminal_running():
             raise ConnectionError("MT5 terminal is not running. Start MetaTrader 5 first.")
-        if not mt5.initialize():
+        if not _init_running_terminal():
             raise RuntimeError(f"mt5.initialize() failed: {mt5.last_error()}")
         _initialized = True
 
@@ -219,8 +240,9 @@ def fetch_bars(login: int, password: str, server: str, symbol: str, timeframe: s
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):  # quieter logging
-        print(f"  {self.address_string()} {fmt % args}")
+    def log_message(self, fmt, *args):  # quieter logging; never log the account password
+        line = re.sub(r"(password=)[^&\s]*", r"\1***", fmt % args)
+        print(f"  {self.address_string()} {line}")
 
     def send_json(self, code: int, data):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
