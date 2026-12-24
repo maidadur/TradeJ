@@ -62,6 +62,8 @@ public record UpdateTradeStrategiesDto(List<int> StrategyIds);
 
 public record UpdateTradeRevokedDto(bool IsRevoked);
 
+public record DeleteTradesDto(List<int> TradeIds);
+
 public record MergeTradesDto(List<int> TradeIds);
 
 public record PagedResult<T>(

@@ -72,7 +72,11 @@ export class TradeDetailComponent implements OnInit, OnDestroy {
   unmerging = signal(false);
   deleting = signal(false);
 
-  isManual = computed(() => this.trade()?.brokerTradeId?.startsWith('MANUAL-') ?? false);
+  // Merged trades and their originals can only be deleted after undoing the merge.
+  canDelete = computed(() => {
+    const t = this.trade();
+    return !!t && !t.mergedTradeIds?.length && !t.mergedIntoTradeId;
+  });
 
   ngOnInit(): void {
     this.route.paramMap.pipe(takeUntil(this.destroy$)).subscribe(params => {
@@ -232,7 +236,7 @@ export class TradeDetailComponent implements OnInit, OnDestroy {
     const t = this.trade();
     if (!t || this.deleting()) return;
     this.confirmService.confirm({
-      message: `Delete this manually added ${t.symbol} trade? This cannot be undone.`,
+      message: `Delete this ${t.symbol} trade from "${t.accountName}", including notes and tags? This cannot be undone, and syncing won't bring it back to this account.`,
       header: 'Delete Trade',
       icon: 'pi pi-trash',
       acceptButtonStyleClass: 'p-button-danger',

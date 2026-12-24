@@ -164,18 +164,35 @@ public class TradesController(AppDbContext db) : ControllerBase
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {
-        var trade = await db.Trades
+        if (!await db.Trades.AnyAsync(t => t.Id == id)) return NotFound();
+        return await DeleteTradesAsync([id]);
+    }
+
+    /// <summary>Deletes several trades at once: either all of them or none.</summary>
+    [HttpPost("delete")]
+    public async Task<IActionResult> DeleteMany([FromBody] DeleteTradesDto dto)
+    {
+        var ids = (dto.TradeIds ?? []).Distinct().ToList();
+        if (ids.Count == 0) return BadRequest("Select at least 1 trade to delete.");
+        return await DeleteTradesAsync(ids);
+    }
+
+    private async Task<IActionResult> DeleteTradesAsync(List<int> ids)
+    {
+        var trades = await db.Trades
             .Include(t => t.MergedTrades)
-            .FirstOrDefaultAsync(t => t.Id == id);
-        if (trade is null) return NotFound();
+            .Where(t => ids.Contains(t.Id))
+            .ToListAsync();
 
-        if (!trade.BrokerTradeId.StartsWith("MANUAL-"))
-            return BadRequest("Only manually added trades can be deleted.");
+        if (trades.Any(t => t.MergedTrades.Count > 0 || t.MergedIntoTradeId != null))
+            return BadRequest("Undo the merge before deleting a merged trade.");
 
-        if (trade.MergedTrades.Count > 0)
-            return BadRequest("Undo the merge before deleting this trade.");
+        // Imported trades would come back with the next sync, so remember that they were deleted.
+        db.DeletedTrades.AddRange(trades
+            .Where(t => !t.BrokerTradeId.StartsWith("MANUAL-"))
+            .Select(t => new DeletedTrade { AccountId = t.AccountId, BrokerTradeId = t.BrokerTradeId }));
 
-        db.Trades.Remove(trade);
+        db.Trades.RemoveRange(trades);
         await db.SaveChangesAsync();
         return NoContent();
     }
