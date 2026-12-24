@@ -72,11 +72,20 @@ public class MT5BridgeImportService(AppDbContext db, IHttpClientFactory httpClie
             .GroupBy(d => d.PositionId!)
             .ToList();
 
+        var deletedIds = await db.DeletedTrades
+            .Where(d => d.AccountId == accountId)
+            .Select(d => d.BrokerTradeId)
+            .ToHashSetAsync();
+        var elsewhere = await FindOnOtherAccountsAsync(accountId, positions.Select(g => g.Key).ToList());
+        var conflicts = new List<(string PositionId, string AccountName)>();
+
         foreach (var group in positions)
         {
             try
             {
                 var positionId = group.Key;
+                if (deletedIds.Contains(positionId)) { skipped++; continue; }
+
                 var entryDeals = group.Where(d => d.Entry == "DEAL_ENTRY_IN").OrderBy(d => d.Time).ToList();
                 var exitDeals  = group.Where(d => d.Entry is "DEAL_ENTRY_OUT" or "DEAL_ENTRY_INOUT").OrderBy(d => d.Time).ToList();
 
@@ -145,6 +154,14 @@ public class MT5BridgeImportService(AppDbContext db, IHttpClientFactory httpClie
                     existing.TakeProfit = takeProfit ?? existing.TakeProfit;
                     skipped++;
                 }
+                else if (elsewhere[positionId]
+                             .Where(t => t.Symbol == firstEntry.Symbol && t.EntryTime == firstEntry.Time)
+                             .Select(t => t.AccountName)
+                             .FirstOrDefault() is { } otherAccount)
+                {
+                    conflicts.Add((positionId, otherAccount));
+                    skipped++;
+                }
                 else
                 {
                     db.Trades.Add(new Trade
@@ -176,7 +193,36 @@ public class MT5BridgeImportService(AppDbContext db, IHttpClientFactory httpClie
             }
         }
 
+        foreach (var byAccount in conflicts.GroupBy(c => c.AccountName))
+        {
+            errors++;
+            errorMessages.Add(
+                $"{byAccount.Count()} trade(s) not imported because they are already recorded under account " +
+                $"\"{byAccount.Key}\": {string.Join(", ", byAccount.Take(10).Select(c => c.PositionId))}. " +
+                "If they belong to this account, delete them there and sync again.");
+        }
+
         await db.SaveChangesAsync();
         return new ImportResultDto(imported, skipped, errors, errorMessages);
+    }
+
+    /// <summary>
+    /// Trades with these position ids held by other broker accounts. A position lives on exactly one
+    /// account, so finding it elsewhere means one of the two syncs received the wrong history.
+    /// The same broker account added to the journal twice is not a conflict.
+    /// </summary>
+    private async Task<ILookup<string, (string AccountName, string Symbol, DateTime EntryTime)>>
+        FindOnOtherAccountsAsync(int accountId, List<string> positionIds)
+    {
+        var account = await db.Accounts.AsNoTracking().FirstAsync(a => a.Id == accountId);
+
+        var trades = await db.Trades
+            .Where(t => t.AccountId != accountId
+                     && positionIds.Contains(t.BrokerTradeId)
+                     && !(t.Account.AccountNumber == account.AccountNumber && t.Account.MT5Server == account.MT5Server))
+            .Select(t => new { t.BrokerTradeId, AccountName = t.Account.Name, t.Symbol, t.EntryTime })
+            .ToListAsync();
+
+        return trades.ToLookup(t => t.BrokerTradeId, t => (t.AccountName, t.Symbol, t.EntryTime));
     }
 }

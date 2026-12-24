@@ -145,6 +145,10 @@ public class CTraderApiService(IConfiguration config, AppDbContext db, IHttpClie
             .Where(t => t.AccountId == req.TradeJAccountId)
             .Select(t => t.BrokerTradeId)
             .ToHashSetAsync();
+        existing.UnionWith(await db.DeletedTrades
+            .Where(d => d.AccountId == req.TradeJAccountId)
+            .Select(d => d.BrokerTradeId)
+            .ToListAsync());
 
         var newTrades = new List<Trade>();
         var skipped   = 0;

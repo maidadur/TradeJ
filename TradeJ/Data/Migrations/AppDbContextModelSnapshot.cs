@@ -186,6 +186,22 @@ namespace TradeJ.Data.Migrations
                     b.ToTable("DayTagDefs");
                 });
 
+            modelBuilder.Entity("TradeJ.Models.DeletedTrade", b =>
+                {
+                    b.Property<int>("AccountId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BrokerTradeId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("DeletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("AccountId", "BrokerTradeId");
+
+                    b.ToTable("DeletedTrades");
+                });
+
             modelBuilder.Entity("TradeJ.Models.Strategy", b =>
                 {
                     b.Property<int>("Id")
@@ -462,6 +478,17 @@ namespace TradeJ.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("DayTagDef");
+                });
+
+            modelBuilder.Entity("TradeJ.Models.DeletedTrade", b =>
+                {
+                    b.HasOne("TradeJ.Models.Account", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Account");
                 });
 
             modelBuilder.Entity("TradeJ.Models.StrategyNote", b =>

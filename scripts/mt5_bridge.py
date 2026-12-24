@@ -28,6 +28,7 @@ except ImportError:
     print("Install it with:  pip install MetaTrader5")
     sys.exit(1)
 
+from mt5_session import AccountSession
 from sltp_tracker import SlTpTracker
 
 HOST = "127.0.0.1"
@@ -37,6 +38,9 @@ PORT = 8765
 _mt5_lock = threading.Lock()
 
 _initialized = False
+
+# Ties history reads to the requested account (see mt5_session.py).
+_session = AccountSession(mt5)
 
 
 def _terminal_running() -> bool:
@@ -95,10 +99,7 @@ def _ensure_session(login: int, password: str, server: str) -> None:
             raise RuntimeError(f"mt5.initialize() failed: {mt5.last_error()}")
         _initialized = True
 
-    info = mt5.account_info()
-    if info is None or info.login != login:
-        if not mt5.login(login, password=password, server=server):
-            raise PermissionError(f"mt5.login() failed: {mt5.last_error()}")
+    _session.ensure(login, password, server)
 
 
 def _parse_dt(s: str) -> datetime:
@@ -139,13 +140,10 @@ def fetch_deals(login: int, password: str, server: str,
         from_utc = date_from.astimezone(timezone.utc)
         to_utc   = date_to.astimezone(timezone.utc)
 
-        deals = mt5.history_deals_get(from_utc, to_utc)
-        if deals is None:
-            return []
+        deals, orders = _session.read_history(login, from_utc, to_utc)
 
         # Deals themselves carry no sl/tp — only the order that generated them does.
         # Build a ticket -> (sl, tp) lookup from orders in the same window.
-        orders = mt5.history_orders_get(from_utc, to_utc) or []
         sl_tp_by_order = {o.ticket: (o.sl, o.tp) for o in orders}
 
         result = []

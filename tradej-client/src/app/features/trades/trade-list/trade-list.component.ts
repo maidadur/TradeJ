@@ -51,6 +51,7 @@ export class TradeListComponent implements OnInit {
   loading = signal(false);
   syncing = signal(false);
   merging = signal(false);
+  deleting = signal(false);
   totalCount = signal(0);
   currentPage = signal(1);
   accountIds = signal<number[]>([]);
@@ -309,24 +310,38 @@ export class TradeListComponent implements OnInit {
     });
   }
 
-  isManual(trade: Trade): boolean {
-    return trade.brokerTradeId?.startsWith('MANUAL-') ?? false;
+  get deleteBlockReason(): string | null {
+    return this.selectedTrades.some(t => t.mergedTradeIds?.length)
+      ? 'Undo the merge before deleting a merged trade.'
+      : null;
   }
 
-  deleteTrade(trade: Trade): void {
+  deleteTrades(trades: Trade[]): void {
+    if (!trades.length || this.deleting()) return;
+    const ids = trades.map(t => t.id);
+    const what = trades.length === 1
+      ? `this ${trades[0].symbol} trade from "${trades[0].accountName}"`
+      : `${trades.length} trades`;
     this.confirmService.confirm({
-      message: `Delete this manually added ${trade.symbol} trade? This cannot be undone.`,
-      header: 'Delete Trade',
+      message: `Delete ${what}, including notes and tags? This cannot be undone, and syncing won't bring deleted trades back to the same account.`,
+      header: trades.length === 1 ? 'Delete Trade' : 'Delete Trades',
       icon: 'pi pi-trash',
       acceptButtonStyleClass: 'p-button-danger',
       accept: () => {
-        this.tradeService.deleteTrade(trade.id).subscribe({
+        this.deleting.set(true);
+        this.tradeService.deleteTrades(ids).subscribe({
           next: () => {
-            this.messageService.add({ severity: 'success', summary: 'Trade deleted', life: 3000 });
+            this.deleting.set(false);
+            this.messageService.add({
+              severity: 'success',
+              summary: ids.length === 1 ? 'Trade deleted' : `${ids.length} trades deleted`,
+              life: 3000
+            });
             this.loadTrades();
           },
           error: (err) => {
-            const detail = err.error?.message ?? err.error ?? 'Could not delete trade.';
+            this.deleting.set(false);
+            const detail = err.error?.message ?? err.error ?? 'Could not delete the selected trades.';
             this.messageService.add({ severity: 'error', summary: 'Delete failed', detail, life: 5000 });
           }
         });

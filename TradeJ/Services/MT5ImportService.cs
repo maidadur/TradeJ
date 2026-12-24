@@ -53,6 +53,10 @@ public class MT5ImportService(AppDbContext db) : IImportService
             .Where(t => t.AccountId == accountId)
             .Select(t => t.BrokerTradeId)
             .ToHashSetAsync();
+        existingIds.UnionWith(await db.DeletedTrades
+            .Where(d => d.AccountId == accountId)
+            .Select(d => d.BrokerTradeId)
+            .ToListAsync());
 
         var newTrades = new List<Trade>();
 
