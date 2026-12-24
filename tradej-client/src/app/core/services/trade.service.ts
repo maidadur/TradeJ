@@ -46,6 +46,10 @@ export class TradeService {
     return this.http.delete<void>(`${this.apiUrl}/${id}`);
   }
 
+  deleteTrades(tradeIds: number[]) {
+    return this.http.post<void>(`${this.apiUrl}/delete`, { tradeIds });
+  }
+
   updateNotes(id: number, notes: string | null) {
     return this.http.patch<void>(`${this.apiUrl}/${id}/notes`, { notes, tags: null });
   }

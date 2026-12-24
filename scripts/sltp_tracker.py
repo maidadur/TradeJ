@@ -85,6 +85,7 @@ class SlTpTracker:
                     continue
                 info = self._mt5.account_info()
                 positions = self._mt5.positions_get()
+                after = self._mt5.account_info()
             except Exception as e:
                 print(f"sltp-tracker: {e}")
                 continue
@@ -93,6 +94,8 @@ class SlTpTracker:
 
             if info is None or not positions:
                 continue
+            if after is None or after.login != info.login:
+                continue  # account switched mid-read — can't tell whose positions these are
             self._record(info.login, positions)
             self._flush()
 

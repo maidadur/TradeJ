@@ -21,7 +21,7 @@
         @if (trade()!.isRevoked) {
           <p-tag value="Revoked — excluded from statistics" severity="danger" />
         }
-        @if (isManual()) {
+        @if (canDelete()) {
           <p-button
             label="Delete trade"
             icon="pi pi-trash"
@@ -30,7 +30,7 @@
             size="small"
             [loading]="deleting()"
             (onClick)="deleteTrade()"
-            pTooltip="Permanently deletes this manually added trade"
+            pTooltip="Permanently deletes this trade from the journal"
           />
         }
       }

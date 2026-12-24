@@ -13,6 +13,19 @@
           size="small"
           (onClick)="openAddDialog()"
         />
+        @if (selectedTrades.length > 0) {
+          <p-button
+            icon="pi pi-trash"
+            [label]="'Delete ' + selectedTrades.length + (selectedTrades.length === 1 ? ' Trade' : ' Trades')"
+            severity="danger"
+            [outlined]="true"
+            size="small"
+            [loading]="deleting()"
+            [disabled]="!!deleteBlockReason"
+            [pTooltip]="deleteBlockReason ?? ''"
+            (onClick)="deleteTrades(selectedTrades)"
+          />
+        }
         @if (selectedTrades.length > 1) {
           <p-button
             icon="pi pi-clone"
@@ -179,8 +192,8 @@
               @if (trade.notes) {
                 <i class="pi pi-file-edit" style="color:#6366f1;margin-right:8px" title="Has notes"></i>
               }
-              @if (isManual(trade)) {
-                <i class="pi pi-trash" style="color:#ef4444;cursor:pointer" pTooltip="Delete manually added trade" (click)="deleteTrade(trade)"></i>
+              @if (!trade.mergedTradeIds?.length) {
+                <i class="pi pi-trash" style="color:#ef4444;cursor:pointer" pTooltip="Delete trade" (click)="deleteTrades([trade])"></i>
               }
             </td>
           </tr>

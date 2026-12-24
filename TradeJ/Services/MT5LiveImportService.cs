@@ -62,11 +62,18 @@ public class MT5LiveImportService(AppDbContext db, IHttpClientFactory httpClient
             .GroupBy(d => d.PositionId!)
             .ToList();
 
+        var deletedIds = await db.DeletedTrades
+            .Where(d => d.AccountId == accountId)
+            .Select(d => d.BrokerTradeId)
+            .ToHashSetAsync();
+
         foreach (var group in positions)
         {
             try
             {
                 var positionId = group.Key;
+                if (deletedIds.Contains(positionId)) { skipped++; continue; }
+
                 var entryDeals = group.Where(d => d.Entry == "DEAL_ENTRY_IN").OrderBy(d => d.Time).ToList();
                 var exitDeals  = group.Where(d => d.Entry is "DEAL_ENTRY_OUT" or "DEAL_ENTRY_INOUT").OrderBy(d => d.Time).ToList();
 
