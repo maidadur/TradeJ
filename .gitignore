@@ -364,3 +364,8 @@ FodyWeavers.xsd
 
 # MT5 bridge live SL/TP cache
 scripts/mt5_sltp_cache.json*
+
+# Local SQLite database (holds account credentials)
+*.db
+*.db-shm
+*.db-wal
