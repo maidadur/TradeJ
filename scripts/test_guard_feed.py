@@ -1,0 +1,71 @@
+"""Run with:  python -m unittest discover scripts   (needs neither MetaTrader5 nor Windows)."""
+
+import json
+import time
+import unittest
+from types import SimpleNamespace as NS
+
+from guard_feed import GuardFeed, snapshot
+
+
+class FakeProc:
+    def __init__(self, lines=(), code=None):
+        self.stdout, self.code = iter(lines), code
+
+    def poll(self):
+        return self.code
+
+
+class FeedTests(unittest.TestCase):
+    def test_never_starts_a_reader_for_a_terminal_that_is_not_running(self):
+        spawned = []
+        feed = GuardFeed(lambda: [], spawn=lambda p: spawned.append(p))
+        self.assertEqual(feed.state(["/x/evil.exe"]), {"/x/evil.exe": None})
+        self.assertEqual(spawned, [])
+
+    def test_returns_latest_snapshot_and_reuses_the_reader(self):
+        spawned = []
+
+        def spawn(path):
+            spawned.append(path)
+            return FakeProc(["garbage\n", json.dumps({"login": 1}) + "\n", json.dumps({"login": 2}) + "\n"])
+
+        feed = GuardFeed(lambda: ["/t"], spawn=spawn)
+        feed.state(["/t"])
+        time.sleep(0.1)
+        got = feed.state(["/t"])["/t"]
+        self.assertEqual(got["login"], 2)
+        self.assertLess(got["age"], 5)
+        self.assertEqual(spawned, ["/t"])
+
+    def test_dead_reader_is_not_respawned_in_a_tight_loop(self):
+        spawned = []
+        feed = GuardFeed(lambda: ["/t"], spawn=lambda p: spawned.append(p) or FakeProc(code=1))
+        for _ in range(3):
+            self.assertIsNone(feed.state(["/t"])["/t"])
+        self.assertEqual(len(spawned), 1)
+
+
+class SnapshotTests(unittest.TestCase):
+    def mt5(self, logins, deals=()):
+        logins = iter(logins)
+        return NS(
+            DEAL_ENTRY_IN=0, DEAL_TYPE_BUY=0, DEAL_TYPE_SELL=1,
+            account_info=lambda: NS(login=next(logins), server="s", currency="USD", balance=20.0, trade_allowed=True),
+            history_deals_get=lambda a, b: deals,
+            positions_get=lambda: (NS(ticket=7, volume=0.1),))
+
+    def test_counts_all_costs_and_skips_deposits(self):
+        deals = (NS(ticket=1, position_id=7, time=5, entry=1, type=1, profit=-2.0, commission=-0.1, swap=-0.2, fee=-0.3),
+                 NS(ticket=2, position_id=0, time=5, entry=0, type=2, profit=100.0, commission=0, swap=0, fee=0))
+        got = snapshot(self.mt5([1, 1], deals))
+        self.assertEqual(len(got["deals"]), 1)
+        self.assertAlmostEqual(got["deals"][0]["net"], -2.6)
+        self.assertEqual(got["positions"], {"7": 0.1})
+
+    def test_account_switched_while_reading(self):
+        self.assertIsNone(snapshot(self.mt5([1, 2])))
+
+
+if __name__ == "__main__":
+    unittest.main()
