@@ -321,6 +321,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(e)})
 
 
+class BridgeServer(ThreadingHTTPServer):
+    """Threaded, so the guard gets an answer while a journal sync is running (MT5 calls hold _mt5_lock)."""
+    allow_reuse_address = False  # on Windows it would let a second bridge share the port with a hung one
+
+
 def _make_tray_icon():
     """Create a simple green circle icon for the tray."""
     img = Image.new("RGB", (64, 64), color=(30, 30, 30))
@@ -333,8 +338,7 @@ if __name__ == "__main__":
     # Hide the console window on Windows
     ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
 
-    # Threaded: the guard must get an answer while a journal sync is running (MT5 calls hold _mt5_lock).
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server = BridgeServer((HOST, PORT), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     _sltp.start()
