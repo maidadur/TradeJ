@@ -12,7 +12,7 @@ Usage:
 Listens on http://0.0.0.0:8765 — accessible from any network interface (TradeJ backend).
 """
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
 import json
@@ -37,6 +37,7 @@ except ImportError:
     print("Install it with:  pip install MetaTrader5")
     sys.exit(1)
 
+from guard_feed import GuardFeed
 from mt5_session import AccountSession
 from sltp_tracker import SlTpTracker
 
@@ -82,6 +83,10 @@ def _init_running_terminal() -> bool:
     want = os.environ.get("MT5_PATH", "").lower()
     path = next((p for p in paths if want and p.lower() == want), paths[0])
     return mt5.initialize(path=path)
+
+
+# Live account data for the trade guard (see guard_feed.py).
+_guard_feed = GuardFeed(_running_terminal_paths)
 
 
 def _try_init() -> bool:
@@ -252,6 +257,8 @@ def fetch_bars(login: int, password: str, server: str, symbol: str, timeframe: s
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quieter logging; never log the account password
+        if self.path.startswith("/guard/state"):
+            return  # polled every second
         line = re.sub(r"(password=)[^&\s]*", r"\1***", fmt % args)
         print(f"  {self.address_string()} {line}")
 
@@ -265,6 +272,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/guard/state":
+            # Balances and trades without a password, so only for this PC.
+            if self.client_address[0] != "127.0.0.1":
+                self.send_json(403, {"error": "Local requests only"})
+                return
+            self.send_json(200, {"terminals": _guard_feed.state(parse_qs(parsed.query).get("path", []))})
+            return
         if parsed.path not in ("/deals", "/bars"):
             self.send_json(404, {"error": "Not found. Use GET /deals or GET /bars"})
             return
@@ -319,7 +333,8 @@ if __name__ == "__main__":
     # Hide the console window on Windows
     ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
 
-    server = HTTPServer((HOST, PORT), Handler)
+    # Threaded: the guard must get an answer while a journal sync is running (MT5 calls hold _mt5_lock).
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     _sltp.start()
@@ -332,6 +347,7 @@ if __name__ == "__main__":
             server.shutdown()
         finally:
             _sltp.stop()
+            _guard_feed.stop()
             if _initialized:
                 mt5.shutdown()
     else:
@@ -339,6 +355,7 @@ if __name__ == "__main__":
             icon.stop()
             server.shutdown()
             _sltp.stop()
+            _guard_feed.stop()
             if _initialized:
                 mt5.shutdown()
 
