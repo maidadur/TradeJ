@@ -1,11 +1,15 @@
 """Run with:  python -m unittest discover scripts   (needs neither MetaTrader5 nor Windows)."""
 
 import json
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
 from types import SimpleNamespace as NS
 
-from guard_feed import GuardFeed, snapshot
+from guard_feed import FeedServer, GuardFeed, make_handler, snapshot
 
 
 class FakeProc:
@@ -14,6 +18,12 @@ class FakeProc:
 
     def poll(self):
         return self.code
+
+    def kill(self):
+        self.code = -9
+
+
+clock = [0]
 
 
 class FeedTests(unittest.TestCase):
@@ -44,6 +54,30 @@ class FeedTests(unittest.TestCase):
         for _ in range(3):
             self.assertIsNone(feed.state(["/t"])["/t"])
         self.assertEqual(len(spawned), 1)
+
+    def test_reader_without_data_is_replaced(self):
+        procs = []
+        feed = GuardFeed(lambda: ["/t"], spawn=lambda p: procs.append(FakeProc()) or procs[-1])
+        with mock.patch("guard_feed.time.monotonic", side_effect=lambda: clock[0]):
+            for clock[0] in (100, 110, 119, 121):
+                feed.state(["/t"])
+        self.assertEqual([p.code for p in procs], [-9, None])
+
+
+class ServerTests(unittest.TestCase):
+    def test_http(self):
+        feed = GuardFeed(lambda: ["/a b"], spawn=lambda p: FakeProc([json.dumps({"login": 1}) + "\n"]))
+        server = FeedServer(("127.0.0.1", 0), make_handler(feed))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        urllib.request.urlopen(f"{url}/guard/state?path=/a%20b").close()
+        time.sleep(0.1)
+        with urllib.request.urlopen(f"{url}/guard/state?path=/a%20b") as r:
+            self.assertEqual(json.load(r)["terminals"]["/a b"]["login"], 1)
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"{url}/deals")
 
 
 class SnapshotTests(unittest.TestCase):

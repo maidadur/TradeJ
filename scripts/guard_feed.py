@@ -1,11 +1,15 @@
 """
 Live account feed for the MT5 trade guard (OrderManagerMT5/trade_guard).
 
-The guard runs as SYSTEM and can't talk to a terminal in the user's session, so it asks the bridge.
-Each terminal gets its own reader process: the MetaTrader5 package holds one terminal per process, and
-the bridge's own connection is busy with journal syncs. A reader only reads, it never logs in or trades.
+The guard runs as SYSTEM and can't talk to a terminal in the user's session, so it asks this feed, which
+the bridge starts. It is a process of its own because MetaTrader5.initialize() holds the GIL: when a terminal
+doesn't answer, the whole bridge stands still for over a minute, and the guard must not be blind that long.
 
-Reader process:  python guard_feed.py --read <path to terminal64.exe>   (one JSON line per second)
+  python guard_feed.py --serve          GET http://127.0.0.1:8769/guard/state?path=<terminal64.exe>&path=...
+  python guard_feed.py --read <path>    reader of one terminal, started by --serve, one JSON line per second
+
+Each terminal has its own reader, since the MetaTrader5 package holds one terminal per process. A reader only
+reads, it never logs in or trades.
 """
 
 import json
@@ -15,9 +19,26 @@ import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
+PORT = 8769
 _CREATE_NO_WINDOW = 0x08000000
 _RESPAWN_SEC = 5.0
+_STUCK_SEC = 20.0  # initialize() may wait over a minute for a terminal that is still starting
+
+
+def running_terminal_paths() -> list[str]:
+    """Full paths of running MT5 terminals. Checked without touching MT5, so it never launches it."""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe' OR Name='terminal.exe'\" "
+             "| ForEach-Object { $_.ExecutablePath }"],
+            capture_output=True, text=True, timeout=15, creationflags=_CREATE_NO_WINDOW).stdout
+    except Exception:
+        return []
+    return [p.strip() for p in out.splitlines() if p.strip()]
 
 
 def snapshot(mt5):
@@ -85,6 +106,9 @@ class GuardFeed:
             for path in paths:
                 key = os.path.normcase(path)
                 reader = self._readers.get(key)
+                if reader and reader["proc"].poll() is None and time.monotonic() - reader["at"] > _STUCK_SEC:
+                    reader["proc"].kill()
+                    reader = None
                 if reader is None or (reader["proc"].poll() is not None
                                       and time.monotonic() - reader["started"] >= _RESPAWN_SEC):
                     if allowed is None:
@@ -94,7 +118,8 @@ class GuardFeed:
                         self._readers.pop(key, None)
                         result[path] = None
                         continue
-                    reader = {"proc": self._spawn(path), "started": time.monotonic(), "data": None, "at": 0.0}
+                    now = time.monotonic()
+                    reader = {"proc": self._spawn(path), "started": now, "data": None, "at": now}
                     self._readers[key] = reader
                     threading.Thread(target=self._pump, args=(reader,), daemon=True).start()
                 data = reader["data"]
@@ -110,10 +135,9 @@ class GuardFeed:
 
     @staticmethod
     def _spawn_reader(path):
-        # stderr goes through the pipe too: a reader that inherits it keeps the bridge's log file open after
-        # the bridge is gone, and then mt5_bridge_prod.bat can't start a new one.
         return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--read", path], text=True,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=_CREATE_NO_WINDOW)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                creationflags=_CREATE_NO_WINDOW)
 
     @staticmethod
     def _pump(reader):
@@ -121,12 +145,55 @@ class GuardFeed:
             try:
                 data = json.loads(line)
             except ValueError:
-                print(line.rstrip(), flush=True)
-                continue
+                continue  # an error message of the reader
             reader["at"] = time.monotonic()
             reader["data"] = data
 
 
+class FeedServer(ThreadingHTTPServer):
+    allow_reuse_address = False  # on Windows it would let a second copy share the port
+
+
+def make_handler(feed):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            found = url.path == "/guard/state"
+            data = {"terminals": feed.state(parse_qs(url.query).get("path", []))} if found else {"error": "Not found"}
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(200 if found else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Handler
+
+
+def _serve():
+    feed = GuardFeed(running_terminal_paths)
+    server = FeedServer(("127.0.0.1", PORT), make_handler(feed))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        sys.stdin.read()  # returns when the bridge is gone
+    finally:
+        feed.stop()
+
+
+def start_server():
+    """Start the feed from the bridge. It ends together with the bridge, but not when the bridge hangs."""
+    # No inherited output: a surviving process would keep the bridge's log file open, and then
+    # mt5_bridge_prod.bat could not start a new bridge.
+    return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve"],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=_CREATE_NO_WINDOW)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--read":
+    if sys.argv[1:] == ["--serve"]:
+        _serve()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--read":
         _read_forever(sys.argv[2])

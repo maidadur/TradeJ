@@ -18,11 +18,11 @@ from datetime import datetime, timezone
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
 import ctypes
+import urllib.request
 
 try:
     import pystray
@@ -37,7 +37,7 @@ except ImportError:
     print("Install it with:  pip install MetaTrader5")
     sys.exit(1)
 
-from guard_feed import GuardFeed
+import guard_feed
 from mt5_session import AccountSession
 from sltp_tracker import SlTpTracker
 
@@ -53,21 +53,8 @@ _initialized = False
 _session = AccountSession(mt5)
 
 
-def _running_terminal_paths() -> list[str]:
-    """Full paths of running MT5 terminals. Checked without touching MT5, so it never launches it."""
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe' OR Name='terminal.exe'\" "
-             "| ForEach-Object { $_.ExecutablePath }"],
-            capture_output=True, text=True, timeout=15, creationflags=0x08000000).stdout  # CREATE_NO_WINDOW
-    except Exception:
-        return []
-    return [p.strip() for p in out.splitlines() if p.strip()]
-
-
 def _terminal_running() -> bool:
-    return bool(_running_terminal_paths())
+    return bool(guard_feed.running_terminal_paths())
 
 
 def _init_running_terminal() -> bool:
@@ -77,17 +64,12 @@ def _init_running_terminal() -> bool:
     MT5 installs exist and the default one is closed. So pass the exact exe of a running terminal
     (MT5_PATH env var picks one if several run).
     """
-    paths = _running_terminal_paths()
+    paths = guard_feed.running_terminal_paths()
     if not paths:
         return False
     want = os.environ.get("MT5_PATH", "").lower()
     path = next((p for p in paths if want and p.lower() == want), paths[0])
-    # A terminal that is still starting doesn't answer. The default timeout of 60 s blocks the bridge too long.
-    return mt5.initialize(path=path, timeout=5000)
-
-
-# Live account data for the trade guard (see guard_feed.py).
-_guard_feed = GuardFeed(_running_terminal_paths)
+    return mt5.initialize(path=path)
 
 
 def _try_init() -> bool:
@@ -278,7 +260,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.client_address[0] != "127.0.0.1":
                 self.send_json(403, {"error": "Local requests only"})
                 return
-            self.send_json(200, {"terminals": _guard_feed.state(parse_qs(parsed.query).get("path", []))})
+            # Guards installed before 2026-12-29 ask here, newer ones ask the feed itself.
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{guard_feed.PORT}{self.path}", timeout=20) as r:
+                    self.send_json(200, json.load(r))
+            except OSError as e:
+                self.send_json(503, {"error": str(e)})
             return
         if parsed.path not in ("/deals", "/bars"):
             self.send_json(404, {"error": "Not found. Use GET /deals or GET /bars"})
@@ -343,6 +330,7 @@ if __name__ == "__main__":
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     _sltp.start()
+    feed = guard_feed.start_server()
 
     if pystray is None:
         # No tray support — just block until Ctrl+C
@@ -352,7 +340,7 @@ if __name__ == "__main__":
             server.shutdown()
         finally:
             _sltp.stop()
-            _guard_feed.stop()
+            feed.kill()
             if _initialized:
                 mt5.shutdown()
     else:
@@ -360,7 +348,7 @@ if __name__ == "__main__":
             icon.stop()
             server.shutdown()
             _sltp.stop()
-            _guard_feed.stop()
+            feed.kill()
             if _initialized:
                 mt5.shutdown()
 
