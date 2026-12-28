@@ -110,8 +110,10 @@ class GuardFeed:
 
     @staticmethod
     def _spawn_reader(path):
-        return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--read", path],
-                                stdout=subprocess.PIPE, text=True, creationflags=_CREATE_NO_WINDOW)
+        # stderr goes through the pipe too: a reader that inherits it keeps the bridge's log file open after
+        # the bridge is gone, and then mt5_bridge_prod.bat can't start a new one.
+        return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--read", path], text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=_CREATE_NO_WINDOW)
 
     @staticmethod
     def _pump(reader):
@@ -119,6 +121,7 @@ class GuardFeed:
             try:
                 data = json.loads(line)
             except ValueError:
+                print(line.rstrip(), flush=True)
                 continue
             reader["at"] = time.monotonic()
             reader["data"] = data

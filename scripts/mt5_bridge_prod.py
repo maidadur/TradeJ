@@ -82,7 +82,8 @@ def _init_running_terminal() -> bool:
         return False
     want = os.environ.get("MT5_PATH", "").lower()
     path = next((p for p in paths if want and p.lower() == want), paths[0])
-    return mt5.initialize(path=path)
+    # A terminal that is still starting doesn't answer. The default timeout of 60 s blocks the bridge too long.
+    return mt5.initialize(path=path, timeout=5000)
 
 
 # Live account data for the trade guard (see guard_feed.py).
