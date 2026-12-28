@@ -310,7 +310,7 @@ if __name__ == "__main__":
             server.shutdown()
         finally:
             _sltp.stop()
-            feed.kill()
+            feed.stdin.close()  # the feed stops its readers and exits
             if _initialized:
                 mt5.shutdown()
     else:
@@ -318,7 +318,7 @@ if __name__ == "__main__":
             icon.stop()
             server.shutdown()
             _sltp.stop()
-            feed.kill()
+            feed.stdin.close()  # the feed stops its readers and exits
             if _initialized:
                 mt5.shutdown()
 
