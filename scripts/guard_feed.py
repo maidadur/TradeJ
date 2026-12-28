@@ -22,9 +22,12 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from mt5_deals import DealCache, deals_to_json
+
 PORT = 8769
 _CREATE_NO_WINDOW = 0x08000000
 _RESPAWN_SEC = 5.0
+_SETTLE_SEC = 20.0  # right after an account switch the history may still be the previous account's
 _STUCK_SEC = 20.0  # initialize() may wait over a minute for a terminal that is still starting
 
 
@@ -47,7 +50,9 @@ def snapshot(mt5):
     if info is None or not info.login:
         return {"login": None}
     now = datetime.now(timezone.utc)
-    deals = mt5.history_deals_get(now - timedelta(days=2), now + timedelta(days=2))
+    period = now - timedelta(days=2), now + timedelta(days=2)
+    deals = mt5.history_deals_get(*period)
+    orders = mt5.history_orders_get(*period)
     positions = mt5.positions_get()
     after = mt5.account_info()
     if deals is None or positions is None or after is None or after.login != info.login:
@@ -69,6 +74,7 @@ def snapshot(mt5):
             for d in deals if d.type in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
         ],
         "positions": {str(p.ticket): p.volume for p in positions},
+        "journal": deals_to_json(mt5, deals, orders or ()),
     }
 
 
@@ -92,9 +98,11 @@ def _read_forever(path):
 
 
 class GuardFeed:
-    def __init__(self, running_paths, spawn=None):
+    def __init__(self, running_paths, spawn=None, cache=None):
         self._running_paths = running_paths  # callable -> paths of the running terminals
         self._spawn = spawn or self._spawn_reader
+        self._cache = cache or DealCache()
+        self._cache_lock = threading.Lock()
         self._lock = threading.Lock()
         self._readers = {}  # normalized path -> {"proc", "started", "data", "at"}
 
@@ -139,15 +147,24 @@ class GuardFeed:
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 creationflags=_CREATE_NO_WINDOW)
 
-    @staticmethod
-    def _pump(reader):
+    def _pump(self, reader):
+        account, since = None, 0.0
         for line in reader["proc"].stdout:
             try:
                 data = json.loads(line)
             except ValueError:
                 continue  # an error message of the reader
-            reader["at"] = time.monotonic()
+            now = time.monotonic()
+            journal = data.pop("journal", None)
+            reader["at"] = now
             reader["data"] = data
+            if data["login"] is None:
+                continue
+            if account != (data["login"], data["server"]):
+                account, since = (data["login"], data["server"]), now
+            if now - since >= _SETTLE_SEC:
+                with self._cache_lock:
+                    self._cache.store(*account, journal)
 
 
 class FeedServer(ThreadingHTTPServer):

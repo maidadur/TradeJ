@@ -14,7 +14,7 @@ Listens on http://0.0.0.0:8765 — accessible from any network interface (TradeJ
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -38,6 +38,7 @@ except ImportError:
     sys.exit(1)
 
 import guard_feed
+from mt5_deals import DealCache, deals_to_json
 from mt5_session import AccountSession
 from sltp_tracker import SlTpTracker
 
@@ -131,66 +132,35 @@ def _parse_dt(s: str) -> datetime:
         return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
 
 
-def _deal_entry_str(entry_code: int) -> str:
-    if entry_code == mt5.DEAL_ENTRY_IN:
-        return "DEAL_ENTRY_IN"
-    if entry_code == mt5.DEAL_ENTRY_OUT:
-        return "DEAL_ENTRY_OUT"
-    if entry_code == mt5.DEAL_ENTRY_INOUT:
-        return "DEAL_ENTRY_INOUT"
-    return "DEAL_ENTRY_OTHER"
-
-
-def _deal_type_str(type_code: int) -> str:
-    if type_code == mt5.DEAL_TYPE_BUY:
-        return "DEAL_TYPE_BUY"
-    if type_code == mt5.DEAL_TYPE_SELL:
-        return "DEAL_TYPE_SELL"
-    return "DEAL_TYPE_OTHER"
-
-
 def fetch_deals(login: int, password: str, server: str,
                 date_from: datetime, date_to: datetime) -> list[dict]:
-    """Connect to MT5 with the given credentials and return deals in the requested range."""
-    with _mt5_lock:
-        _ensure_session(login, password, server)
+    """Deals of the account in the requested range: from MT5, or the saved copy while MT5 is closed."""
+    # Ensure UTC-aware datetimes for the API call
+    from_utc = date_from.astimezone(timezone.utc)
+    to_utc   = date_to.astimezone(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if to_utc > now - timedelta(minutes=5):
+        # Deal times are server time (UTC+2/+3), so "until now" in UTC would leave out the last hours.
+        to_utc = now + timedelta(days=1)
 
-        # Ensure UTC-aware datetimes for the API call
-        from_utc = date_from.astimezone(timezone.utc)
-        to_utc   = date_to.astimezone(timezone.utc)
+    try:
+        with _mt5_lock:
+            _ensure_session(login, password, server)
+            deals, orders = _session.read_history(login, from_utc, to_utc)
+        result = deals_to_json(mt5, deals, orders)
+    except ConnectionError:  # MT5 is closed
+        result = DealCache().read(login, server, from_utc, to_utc)
+        if result is None:
+            raise
 
-        deals, orders = _session.read_history(login, from_utc, to_utc)
-
-        # Deals themselves carry no sl/tp — only the order that generated them does.
-        # Build a ticket -> (sl, tp) lookup from orders in the same window.
-        sl_tp_by_order = {o.ticket: (o.sl, o.tp) for o in orders}
-
-        result = []
-        for d in deals:
-            sl, tp = sl_tp_by_order.get(d.order, (0.0, 0.0))
-            if not sl or not tp:
-                # Levels set after entry never reach the order history — use what the tracker saw live.
-                seen = _sltp.get(login, d.position_id)
-                if seen:
-                    sl = sl or seen["sl0"]
-                    tp = tp or seen["tp0"]
-            result.append({
-                "id":         str(d.ticket),
-                "positionId": str(d.position_id),
-                "type":       _deal_type_str(d.type),
-                "entry":      _deal_entry_str(d.entry),
-                "symbol":     d.symbol,
-                "time":       datetime.utcfromtimestamp(d.time).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "volume":     float(d.volume),
-                "price":      float(d.price),
-                "profit":     float(d.profit),
-                "commission": float(d.commission),
-                "swap":       float(d.swap),
-                "comment":    d.comment,
-                "stopLoss":   float(sl) if sl else None,
-                "takeProfit": float(tp) if tp else None,
-            })
-        return result
+    for d in result:
+        if not d["stopLoss"] or not d["takeProfit"]:
+            # Levels set after entry never reach the order history — use what the tracker saw live.
+            seen = _sltp.get(login, d["positionId"])
+            if seen:
+                d["stopLoss"]   = d["stopLoss"] or seen["sl0"] or None
+                d["takeProfit"] = d["takeProfit"] or seen["tp0"] or None
+    return result
 
 
 _TIMEFRAMES = {

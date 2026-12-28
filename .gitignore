@@ -369,3 +369,6 @@ scripts/mt5_sltp_cache.json*
 *.db
 *.db-shm
 *.db-wal
+
+# Trades saved by the MT5 bridge
+scripts/mt5_deals_cache.json*
