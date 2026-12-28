@@ -42,6 +42,19 @@ class DealCacheTests(unittest.TestCase):
         self.assertEqual(self.ids(1, 30), ["2", "3"])
         self.assertEqual(self.ids(1, 1), ["3"])
 
+    def test_read_waits_for_the_file_to_be_replaced(self):
+        self.cache.store(1, "srv", [deal(1)])
+        attempts, real = [], open
+
+        def busy_open(*args, **kwargs):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise PermissionError
+            return real(*args, **kwargs)
+
+        with mock.patch("builtins.open", busy_open):
+            self.assertEqual(self.ids(1), ["1"])
+
     def test_feed_saves_only_after_the_account_has_settled(self):
         clock, stored = [0.0], []
 

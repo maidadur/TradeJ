@@ -55,11 +55,15 @@ class DealCache:
         self._data = None
 
     def _load(self):
-        try:
-            with open(self._path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
+        for _ in range(10):
+            try:
+                with open(self._path, encoding="utf-8") as f:
+                    return json.load(f)
+            except (FileNotFoundError, ValueError):
+                break
+            except OSError:  # Windows refuses access while the feed replaces the file
+                time.sleep(0.05)
+        return {}
 
     def store(self, login, server, deals):
         if self._data is None:
